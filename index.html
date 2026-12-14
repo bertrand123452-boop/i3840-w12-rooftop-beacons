@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>屋頂引航員｜結算試玩版</title>
+<style>
+  :root { color-scheme:dark; font-family:system-ui,"Microsoft JhengHei",sans-serif; background:#101526; color:#f4e5c0; }
+  * { box-sizing:border-box; }
+  body { margin:0; min-height:100svh; display:grid; place-items:center; padding:12px; }
+  main { width:min(100%,390px); padding:15px 16px 13px; border-radius:22px 22px 36px 22px; background:#25344b; border:1px solid #52647a; box-shadow:0 16px 44px #080c17; }
+  header { display:flex; justify-content:space-between; align-items:baseline; gap:8px; margin-bottom:10px; }
+  h1 { margin:0; font-size:1.15rem; letter-spacing:.09em; }
+  #hud { font:700 .82rem ui-monospace,monospace; white-space:nowrap; color:#ffd173; }
+  .screen { position:relative; aspect-ratio:160/144; border:5px solid #101526; border-radius:10px; overflow:hidden; }
+  canvas { display:block; width:100%; height:100%; image-rendering:pixelated; }
+  .cover { position:absolute; inset:0; display:grid; place-content:center; text-align:center; padding:12px; background:#101526b8; }
+  [hidden] { display:none !important; }
+  .panel { width:min(245px,100%); padding:12px; border:1px solid #ffd173; background:#101526; }
+  .panel h2 { color:#ffd173; font-size:1.32rem; margin:0 0 6px; }
+  .panel p { margin:0 0 8px; font-size:.82rem; line-height:1.5; }
+  .panel .score { color:#ffd173; font-size:1.15rem; font-weight:800; font-variant-numeric:tabular-nums; }
+  button { font:inherit; cursor:pointer; touch-action:none; -webkit-user-select:none; user-select:none; }
+  button:focus-visible { outline:2px solid #ffd173; outline-offset:3px; }
+  #begin { background:#ffd173; color:#101526; font-weight:800; border:0; padding:8px 12px; border-radius:6px; }
+  #hint { min-height:1.4em; margin:8px 0; font-size:.8rem; line-height:1.4; text-align:center; }
+  .deck { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:3px 0; }
+  .dpad { display:grid; grid-template:repeat(3,28px)/repeat(3,46px); grid-template-areas:". top ." "left hub right" ". bottom ."; }
+  .dpad span,.direction { background:#101526; border:0; color:#f4e5c0; padding:0; }
+  .top { grid-area:top; border-radius:8px 8px 0 0; }
+  .bottom { grid-area:bottom; border-radius:0 0 8px 8px; }
+  .hub { grid-area:hub; }
+  .direction { height:48px; align-self:center; z-index:1; }
+  .left { grid-area:left; border-radius:8px 0 0 8px; }
+  .right { grid-area:right; border-radius:0 8px 8px 0; }
+  .actions { display:flex; gap:12px; text-align:center; }
+  .actions small { display:block; font-size:.68rem; margin-top:6px; }
+  .action { width:48px; height:48px; border:1px solid #ffd173; border-radius:50%; background:#52647a; color:#f4e5c0; font-weight:900; box-shadow:0 4px #101526; }
+  .action[data-control="jump"] { background:#ffd173; color:#101526; }
+  .direction:active,.action:active,.held { box-shadow:inset 0 0 0 2px #f4e5c0; }
+  footer { margin-top:8px; color:#f4e5c0; font-size:.68rem; text-align:center; }
+  @media(max-height:630px) { main { width:min(100%,320px); padding:8px 12px; } header { margin-bottom:5px; } .dpad { grid-template-rows:repeat(3,23px); } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>屋頂引航員</h1><output id="hud">西線　燈 0/3　35 秒</output></header>
+  <div class="screen">
+    <canvas id="scene" width="160" height="144" aria-label="夜間屋頂及引航燈"></canvas>
+    <div class="cover" id="cover">
+      <div class="panel">
+        <h2 id="result">夜班任務</h2>
+        <p id="detail">35 秒內點亮三盞引航燈。到燈旁按 B，跨屋頂按 A。每局輪替屋頂路線。</p>
+        <p id="score" class="score" hidden></p>
+        <button id="begin" type="button">開始值班</button>
+      </div>
+    </div>
+  </div>
+  <p id="hint" aria-live="polite">左右移動 · A 跳躍 · B 點燈</p>
+  <div class="deck">
+    <div class="dpad" aria-label="十字鍵">
+      <span class="top" aria-hidden="true"></span><span class="hub" aria-hidden="true"></span><span class="bottom" aria-hidden="true"></span>
+      <button class="direction left" type="button" data-control="left" aria-label="向左">◀</button>
+      <button class="direction right" type="button" data-control="right" aria-label="向右">▶</button>
+    </div>
+    <div class="actions">
+      <div><button class="action" type="button" data-control="light" aria-label="B 點燈">B</button><small>點燈</small></div>
+      <div><button class="action" type="button" data-control="jump" aria-label="A 跳躍">A</button><small>跳躍</small></div>
+    </div>
+  </div>
+  <footer>鍵盤　← → 移動　Z 跳躍　X 點燈</footer>
+</main>
+<script>
+(() => {
+  const canvas = document.querySelector('#scene');
+  const ctx = canvas.getContext('2d');
+  const hud = document.querySelector('#hud');
+  const cover = document.querySelector('#cover');
+  const result = document.querySelector('#result');
+  const detail = document.querySelector('#detail');
+  const score = document.querySelector('#score');
+  const begin = document.querySelector('#begin');
+  const hint = document.querySelector('#hint');
+  const settings = { duration:35, speed:62, jump:132, gravity:355, interaction:13 };
+  const pointsPerBeacon = 100;
+  const routes = [
+    {
+      name:'西線',
+      roofs:[
+        { x:0, width:99, y:116 }, { x:115, width:72, y:105 },
+        { x:207, width:63, y:93 }, { x:288, width:71, y:108 },
+        { x:377, width:74, y:97 }
+      ],
+      beacons:[ { x:60, roof:0 }, { x:234, roof:2 }, { x:422, roof:4 } ]
+    },
+    {
+      name:'東線',
+      roofs:[
+        { x:0, width:96, y:116 }, { x:109, width:63, y:96 },
+        { x:192, width:73, y:111 }, { x:290, width:68, y:91 },
+        { x:380, width:70, y:105 }
+      ],
+      beacons:[ { x:59, roof:0 }, { x:228, roof:2 }, { x:420, roof:4 } ]
+    }
+  ];
+  let nextRoute = 0;
+  let route = routes[nextRoute];
+  let roofs = route.roofs;
+  let beacons = route.beacons;
+  let width = roofs.at(-1).x + roofs.at(-1).width;
+  const colors = { night:'#101526', building:'#25344b', roof:'#52647a', pale:'#f4e5c0', amber:'#ffd173', signal:'#63d4c1' };
+  const player = { x:18, y:116, vy:0, roof:0, safeRoof:0, facing:1 };
+  const held = new Map();
+  let mode = 'title';
+  let startTime = 0;
+  let seconds = settings.duration;
+  let camera = 0;
+  let lit = 0;
+  let message = '';
+  let messageUntil = 0;
+  let previousFrame = performance.now();
+
+  function put(text) {
+    if (hint.textContent !== text) hint.textContent = text;
+  }
+
+  function notify(text, now) {
+    message = text;
+    messageUntil = now + 1350;
+    put(text);
+  }
+
+  function reset(now) {
+    route = routes[nextRoute];
+    nextRoute = (nextRoute + 1) % routes.length;
+    roofs = route.roofs;
+    beacons = route.beacons.map(beacon => ({ ...beacon, lit:false }));
+    width = roofs.at(-1).x + roofs.at(-1).width;
+    mode = 'playing';
+    startTime = now;
+    seconds = settings.duration;
+    camera = 0;
+    lit = 0;
+    Object.assign(player,{x:18,y:roofs[0].y,vy:0,roof:0,safeRoof:0,facing:1});
+    score.hidden = true;
+    cover.hidden = true;
+    notify(`${route.name}開始 · 找到三盞引航燈`, now);
+  }
+
+  function finish(won) {
+    mode = won ? 'win' : 'lose';
+    result.textContent = won ? '引航完成' : '值班時間到';
+    const ending = won ? `船隊收到訊號，安全進港。剩餘 ${seconds} 秒。` : '還有引航燈沒亮。';
+    detail.textContent = `${ending} ${route.name}點亮 ${lit} / ${beacons.length} 盞。下局走${routes[nextRoute].name}。`;
+    score.textContent = `本局 ${lit * pointsPerBeacon} 分`;
+    score.hidden = false;
+    begin.textContent = '再玩一局';
+    cover.hidden = false;
+    put('A 或「再玩一局」重玩');
+  }
+
+  function closeBeacon() {
+    return beacons.find(beacon => !beacon.lit && beacon.roof === player.roof && Math.abs(beacon.x - player.x) <= settings.interaction);
+  }
+
+  function act(control, now) {
+    if (mode !== 'playing') {
+      if (control === 'jump') reset(now);
+      return;
+    }
+    if (control === 'jump' && player.roof !== -1) {
+      player.roof = -1;
+      player.vy = -settings.jump;
+    }
+    if (control === 'light') {
+      const beacon = closeBeacon();
+      if (!beacon) {
+        notify('站到未亮的引航燈旁，再按 B', now);
+        return;
+      }
+      beacon.lit = true;
+      lit += 1;
+      if (lit === beacons.length) finish(true);
+      else notify(`已點亮 ${lit} / ${beacons.length} 盞`, now);
+    }
+  }
+
+  function step(now, dt) {
+    if (mode !== 'playing') return;
+    seconds = Math.max(0, Math.ceil(settings.duration - (now - startTime) / 1000));
+    if (!seconds) { finish(false); return; }
+    const inputs = [...held.values()];
+    const direction = Number(inputs.includes('right')) - Number(inputs.includes('left'));
+    if (direction) player.facing = direction;
+    player.x = Math.max(4, Math.min(width - 4, player.x + direction * settings.speed * dt));
+    const previousY = player.y;
+    if (player.roof !== -1) {
+      const roof = roofs[player.roof];
+      if (player.x < roof.x || player.x > roof.x + roof.width) player.roof = -1;
+    }
+    if (player.roof === -1) {
+      player.vy += settings.gravity * dt;
+      player.y += player.vy * dt;
+      const landing = roofs.findIndex(roof => player.vy >= 0 && previousY <= roof.y && player.y >= roof.y && player.x >= roof.x && player.x <= roof.x + roof.width);
+      if (landing >= 0) {
+        player.y = roofs[landing].y;
+        player.vy = 0;
+        player.roof = player.safeRoof = landing;
+      }
+    }
+    if (player.y > 155) {
+      const roof = roofs[player.safeRoof];
+      Object.assign(player,{x:roof.x + roof.width / 2,y:roof.y,vy:0,roof:player.safeRoof});
+      notify('回到最近的屋頂，燈火保留', now);
+    }
+    camera = Math.max(0,Math.min(width - 160,player.x - 48));
+    if (now >= messageUntil) put(closeBeacon() ? '現在按 B 點亮引航燈' : '左右移動 · A 跳躍 · B 點燈');
+    else put(message);
+  }
+
+  function rect(color,x,y,w,h) {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x),Math.round(y),w,h);
+  }
+
+  function render(now) {
+    rect(colors.night,0,0,160,144);
+    const skyOffset = (camera * .16) % 160;
+    for (let i=0;i<17;i+=1) {
+      const x = (i*37 + 6 - skyOffset + 160) % 160;
+      rect(i%4 ? colors.roof : colors.pale,x,8+i*23%62,1,1);
+    }
+    rect(colors.pale,119-skyOffset,14,10,2);
+    rect(colors.pale,117-skyOffset,16,14,10);
+    rect(colors.pale,119-skyOffset,26,10,2);
+    for (let i=0;i<12;i+=1) {
+      const x = i*17 - (camera*.33)%17;
+      const top = 74+i*29%30;
+      rect(colors.building,x,top,13,144-top);
+      rect(colors.roof,x+3,top+5,2,2);
+      rect(colors.roof,x+8,top+10,2,2);
+    }
+    roofs.forEach(roof => {
+      const x = roof.x-camera;
+      rect(colors.building,x,roof.y,roof.width,144-roof.y);
+      rect(colors.roof,x,roof.y,roof.width,3);
+      for (let w=9;w<roof.width-5;w+=15) rect(colors.roof,x+w,roof.y+10,4,6);
+    });
+    beacons.forEach(beacon => {
+      const x = beacon.x-camera;
+      const y = roofs[beacon.roof].y;
+      const active = beacon.lit ? colors.signal : colors.amber;
+      rect(colors.roof,x-1,y-12,3,12);
+      rect(active,x-4,y-16,9,6);
+      rect(colors.night,x-2,y-15,5,3);
+      rect(active,x-1,y-14,3,1);
+      if (beacon.lit || Math.floor(now/350)%2===0) {
+        rect(active,x-6,y-19,2,1);
+        rect(active,x+5,y-19,2,1);
+      }
+    });
+    const x = player.x-camera;
+    const y = player.y;
+    rect(colors.amber,x-3,y-12,7,3);
+    rect(colors.pale,x-2,y-9,6,3);
+    rect(colors.signal,x-3,y-6,7,4);
+    rect(colors.pale,x-3,y-2,2,2);
+    rect(colors.pale,x+2,y-2,2,2);
+    rect(colors.night,x+(player.facing>0?2:-2),y-8,1,1);
+    const status = `${route.name}　燈 ${lit}/${beacons.length}　${seconds} 秒`;
+    if (hud.value !== status) hud.value = status;
+  }
+
+  function frame(now) {
+    step(now,Math.min(.04,(now-previousFrame)/1000));
+    previousFrame = now;
+    render(now);
+    requestAnimationFrame(frame);
+  }
+
+  const keys = { ArrowLeft:'left', ArrowRight:'right', z:'jump', x:'light' };
+  window.addEventListener('keydown',event => {
+    const key = event.key.length===1 ? event.key.toLowerCase() : event.key;
+    const control = keys[key];
+    if (!control) return;
+    event.preventDefault();
+    if (!event.repeat) {
+      held.set(key,control);
+      act(control,performance.now());
+    }
+  });
+  window.addEventListener('keyup',event => held.delete(event.key.length===1 ? event.key.toLowerCase() : event.key));
+  window.addEventListener('blur',() => held.clear());
+  document.querySelectorAll('[data-control]').forEach(button => {
+    const release = event => {
+      held.delete(event.pointerId);
+      button.classList.remove('held');
+    };
+    button.addEventListener('pointerdown',event => {
+      event.preventDefault();
+      button.setPointerCapture(event.pointerId);
+      held.set(event.pointerId,button.dataset.control);
+      button.classList.add('held');
+      act(button.dataset.control,performance.now());
+    });
+    button.addEventListener('pointerup',release);
+    button.addEventListener('pointercancel',release);
+    button.addEventListener('lostpointercapture',release);
+    button.addEventListener('click',event => { if (!event.detail) act(button.dataset.control,performance.now()); });
+  });
+  begin.addEventListener('click',() => reset(performance.now()));
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
